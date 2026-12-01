@@ -1,9 +1,12 @@
-/*! netzwerk-karte 0.4.3 – Netzwerk-Topologie für Home Assistant (FRITZ!Box Tools, Mesh, eigene Geräte) */
-const VERSION = "0.4.3";
+/*! netzwerk-karte 0.4.4 – Netzwerk-Topologie für Home Assistant (FRITZ!Box Tools, Mesh, eigene Geräte) */
+const VERSION = "0.4.4";
 const NAMES_KEY = "netzwerk-karte-namen";
 const POS_KEY = "netzwerk-karte-positionen";
 const OPT_KEY = "netzwerk-karte-optionen";
 const POS3_KEY = "netzwerk-karte-positionen3d";
+const KNOWN_KEY = "netzwerk-karte-bekannt";
+const ALERT_TAG = { new: "NEU", mac: "MAC GEÄNDERT", ip: "IP GEÄNDERT" };
+const ALERT_TITLE = { new: "NEU ERKANNT", mac: "MAC GEÄNDERT", ip: "IP GEÄNDERT" };
 const W = 1500;
 const H = 880;
 const COLORS = {
@@ -14,6 +17,7 @@ const COLORS = {
   offline: "#5b6478",
   dhcp: "#ff9f43",
   hit: "#ffd60a",
+  alert: "#ff4d5f",
   bad: "#ff6b81",
 };
 const LABELS = { wlan: "WLAN", lan: "LAN", mesh: "Mesh", internet: "Internet", offline: "Offline", dhcp: "Nur DHCP-Lease" };
@@ -38,6 +42,14 @@ const ICONS = [
   [/saug|roborock|roomba/i, "mdi:robot-vacuum"],
 ];
 
+// Untertitel eines Routers: WLAN-Name und Geräteanzahl, bei 0 Geräten ohne Anzahl
+const ago = (ms) => {
+  const m = Math.max(1, Math.round((Date.now() - (ms || 0)) / 60000));
+  if (m < 60) return `vor ${m} Min`;
+  if (m < 2880) return `vor ${Math.floor(m / 60)} Std`;
+  return `vor ${Math.floor(m / 1440)} Tagen`;
+};
+const hubSub = (h) => [h.ssid, h.count ? `${h.count} Geräte` : ""].filter(Boolean).join(" · ");
 const hexA = (hex, a) => {
   const n = parseInt(String(hex).slice(1), 16);
   return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
@@ -199,6 +211,29 @@ const STYLE = `
   line.hit { stroke: ${COLORS.hit}; opacity: .95; }
   @keyframes pulse { 0% { opacity: .9; transform: scale(1); } 100% { opacity: 0; transform: scale(2.8); } }
   .menu tr.hl td { background: rgba(255,214,10,.15); color: #ffe27a; }
+  .stag { position: absolute; right: 50px; padding: 3px 10px; border-radius: 999px; font-size: 12px; font-weight: 700; letter-spacing: .03em; background: ${COLORS.alert}; color: #2a060b; pointer-events: none; }
+  .stag[hidden] { display: none; }
+  .searchbox.qa .sinput { border-color: ${COLORS.alert}; box-shadow: 0 0 0 1px rgba(255,77,95,.35); }
+  .searchbox.qa .sicon { color: ${COLORS.alert}; }
+  .shits.alert { border-color: rgba(255,77,95,.85); background: rgba(54,14,22,.92); color: #ff9aa9; }
+  .shits.alert button { color: #ffd0d6; }
+  .shits.alert button:hover { background: rgba(255,77,95,.18); }
+  .shits.alert .ackall { width: auto; padding: 0 12px; border-radius: 999px; font-size: 13px; font-weight: 600; }
+  .shits.idle { padding: 0 6px; }
+  .shits.idle button.wide { width: auto; padding: 0 14px; font-size: 15px; font-weight: 600; color: #ff9aa9; }
+  .node.alert .pulse { stroke: ${COLORS.alert}; animation: pulse 1.5s ease-out infinite; }
+  .node.alert .pulse.p2 { animation-delay: .75s; }
+  .node.alert circle.ring { stroke: ${COLORS.alert}; filter: drop-shadow(0 0 9px ${COLORS.alert}); }
+  .scroll.qalert .node.hit .pulse { stroke: ${COLORS.alert}; }
+  .scroll.qalert .node.hit circle.ring { stroke: ${COLORS.alert}; filter: drop-shadow(0 0 9px ${COLORS.alert}); }
+  .scroll.qalert line.hit { stroke: ${COLORS.alert}; }
+  .node.ghost { opacity: .5; }
+  .node.ghost circle.ring { stroke: #7d889e; stroke-dasharray: 3 4; filter: none; }
+  .node .gbadge circle { fill: #3c465f; stroke: #aab4cc; stroke-width: 1; }
+  .node .gbadge text { fill: #e2e8f5; font-size: 9px; font-weight: 700; text-anchor: middle; }
+  .menu .tag { float: right; padding: 2px 10px; border-radius: 999px; font-size: 11px; font-weight: 700; letter-spacing: .04em; }
+  .menu .tag.al { background: ${COLORS.alert}; color: #2a060b; }
+  .menu .tag.gh { background: #aab4cc; color: #1c2234; }
   @media (pointer: coarse) { .scroll { touch-action: none; } .scroll svg { min-width: 0; } }
   @media (max-width: 640px) {
     .searchbox { order: 5; flex: 1 1 100%; max-width: none; }
@@ -220,7 +255,7 @@ const STYLE = `
   .flow { stroke-dasharray: 3 9; animation: flow 1.6s linear infinite; }
   @keyframes flow { to { stroke-dashoffset: -24; } }
   .empty { fill: #8ea3d4; font-size: 15px; }
-  @media (prefers-reduced-motion: reduce) { .flow { animation: none; } .node.hit .pulse { animation: none; opacity: .55; } .node circle.ring { transition: none; } }
+  @media (prefers-reduced-motion: reduce) { .flow { animation: none; } .node.hit .pulse, .node.alert .pulse { animation: none; opacity: .55; } .node circle.ring { transition: none; } }
 `;
 
 class NetzwerkKarte extends HTMLElement {
@@ -245,6 +280,10 @@ class NetzwerkKarte extends HTMLElement {
     this._hov = "";
     this._scr = [];
     this._pending = false;
+    this._known = {};
+    this._autoAlert = false;
+    this._alertShown = false;
+    this._qAlert = false;
     this._q = "";
     this._hits = [];
     this._hitSet = new Set();
@@ -411,7 +450,7 @@ class NetzwerkKarte extends HTMLElement {
         const rc = this._cv.getBoundingClientRect();
         const hit = this._pick(e.clientX - rc.left, e.clientY - rc.top);
         if (!hit) this._zoomBy("reset");
-        else if (hit.kind === "dev" || hit.kind === "hub") this._persist(POS3_KEY, "_pos3", hit.id, null); // Standardposition
+        else if (hit.kind === "dev" || hit.kind === "hub" || hit.kind === "inet") this._persist(POS3_KEY, "_pos3", hit.id, null); // Standardposition
         return;
       }
       if (!t.closest || !t.closest(".scroll")) return;
@@ -442,6 +481,8 @@ class NetzwerkKarte extends HTMLElement {
       show_offline: false,
       zoom: "wheel",
       device_click: "info",
+      watch: {},
+      ports: null,
       show_ip: true,
       drag_nodes: true,
       label_mode: "auto",
@@ -491,6 +532,7 @@ class NetzwerkKarte extends HTMLElement {
     this._pos = await load(POS_KEY);
     this._pos3 = await load(POS3_KEY);
     this._opts = await load(OPT_KEY);
+    this._known = await load(KNOWN_KEY);
     this._namesLoaded = true;
     this._namesLoading = false;
     this._key = "";
@@ -527,6 +569,41 @@ class NetzwerkKarte extends HTMLElement {
     }
   }
 
+  // Mehrere Einträge auf einmal setzen (Wert null löscht). quiet: nicht neu zeichnen
+  async _persistMap(storeKey, prop, patch, quiet) {
+    const next = { ...this[prop] };
+    for (const [k, v] of Object.entries(patch)) {
+      if (v == null) delete next[k];
+      else next[k] = v;
+    }
+    this[prop] = next;
+    try {
+      localStorage.setItem(storeKey, JSON.stringify(next));
+    } catch (err) {
+      /* ignorieren */
+    }
+    if (!quiet) {
+      this._key = "";
+      this._update();
+    }
+    try {
+      const r = await this._hass.callWS({ type: "frontend/get_user_data", key: storeKey });
+      const cur = (r && r.value) || {};
+      const merged = { ...next };
+      for (const [k, v] of Object.entries(cur)) if (!(k in patch) && !(k in merged)) merged[k] = v;
+      await this._hass.callWS({ type: "frontend/set_user_data", key: storeKey, value: merged });
+      if (JSON.stringify(merged) !== JSON.stringify(this[prop])) {
+        this[prop] = merged;
+        if (!quiet) {
+          this._key = "";
+          this._update();
+        }
+      }
+    } catch (err) {
+      console.warn("netzwerk-karte: Daten konnten nicht in Home Assistant gespeichert werden", err);
+    }
+  }
+
   async _setName(key, label) {
     const clean = String(label || "").trim().slice(0, 60);
     this._closeMenu(true);
@@ -536,7 +613,7 @@ class NetzwerkKarte extends HTMLElement {
 
   _commitMove(d) {
     const round = (v) => Math.round(v * 10) / 10;
-    if (d.nid.startsWith("h:")) {
+    if (d.nid.startsWith("h:") || d.nid === "i:net") {
       this._persist(POS_KEY, "_pos", d.nid, { x: round(d.last.x), y: round(d.last.y) });
       return;
     }
@@ -652,6 +729,10 @@ class NetzwerkKarte extends HTMLElement {
     if (act === "save") return this._saveInput(menu.querySelector("input"));
     if (act === "reset") return this._setName(key, "");
     if (act === "rename") return this._openRename(key);
+    if (act === "forget") {
+      this._closeMenu(true);
+      return this._persistMap(KNOWN_KEY, "_known", { [key]: null }, false);
+    }
     if (act === "hide" || act === "unhide") {
       this._closeMenu(true);
       return this._persist(OPT_KEY, "_opts", `hide:${key}`, act === "hide" ? "1" : null);
@@ -667,6 +748,8 @@ class NetzwerkKarte extends HTMLElement {
       this._showHidden = !this._showHidden;
       this._key = "";
       this._update();
+    } else if (name === "ghosts") {
+      this._persist(OPT_KEY, "_opts", "ghosts", this._opts.ghosts === "hide" ? "show" : "hide");
     } else if (name === "leases") {
       const visible = this._m ? this._m.leasesVisible : true;
       this._persist(OPT_KEY, "_opts", "leases", visible ? "hide" : "show");
@@ -709,6 +792,8 @@ class NetzwerkKarte extends HTMLElement {
   }
 
   _openInfo(d, el) {
+    const al = d.alert;
+    const kb = this._known[d.key];
     const st = d.entity ? this._hass.states[d.entity] : null;
     const a = (st && st.attributes) || {};
     const lang = this._hass.locale?.language || "de";
@@ -725,6 +810,11 @@ class NetzwerkKarte extends HTMLElement {
       ["Quelle", a.source_type || (d.lease ? "OPNsense DHCP-Lease" : "")],
       ["Entität", d.entity],
       ["Zuletzt geändert", st && st.last_changed ? new Date(st.last_changed).toLocaleString(lang) : ""],
+      ["Erkannt", al ? new Date(al.at).toLocaleString(lang) : ""],
+      ["Frühere MAC-Adresse", al && al.t === "mac" ? al.p : ""],
+      ["Frühere IP-Adresse", al && al.t === "ip" ? al.p : kb && kb.pi ? kb.pi : ""],
+      ["Zuletzt gesehen", d.ghost ? `${new Date(d.last).toLocaleString(lang)} (${ago(d.last)})` : ""],
+      ["Erstmals gesehen", kb && kb.f ? new Date(kb.f).toLocaleString(lang) : ""],
     ].filter((r) => r[1] !== "" && r[1] != null);
     const skip = ["friendly_name", "icon", "entity_picture", "ip", "ip_address", "mac", "mac_address", "host_name", "source_type", "connected_to", "supported_features"];
     const extra = Object.entries(a)
@@ -750,14 +840,20 @@ class NetzwerkKarte extends HTMLElement {
             .map(([k, v]) => [k, fmt(k, v)]),
         ]
       : [];
+    const pl = this._config.ports && this._config.ports.entity ? this._portsFor(d.ip) : undefined;
+    const pinfo = this._portsInfo();
+    const portRows = pl === undefined ? null : pl === null ? [["Ergebnis", "nicht gescannt"]] : pl.length ? pl.map((x) => [`${x.port}/${x.proto}`, x.svc || "–"]) : [["Ergebnis", "keine offenen Ports"]];
     const terms = this._terms();
     const rowHtml = (x) => `<tr${terms.length && terms.some((q) => `${x[0]} ${x[1]}`.toLowerCase().includes(q)) ? ' class="hl"' : ""}><td>${esc(x[0])}</td><td>${esc(x[1])}</td></tr>`;
     const table = (r) => `<table>${r.map(rowHtml).join("")}</table>`;
-    const html = `<div class="mh">${esc(d.name)}</div>${table(rows)}
+    const tag = d.ghost ? `<span class="tag gh">VERSCHWUNDEN</span>` : al ? `<span class="tag al">${ALERT_TITLE[al.t]}</span>` : "";
+    const html = `<div class="mh">${esc(d.name)}${tag}</div>${table(rows)}
       ${extra.length ? `<table><tr class="sep"><td colspan="2">WEITERE ATTRIBUTE</td></tr>${extra.map(rowHtml).join("")}</table>` : ""}
       ${leaseRows.length ? `<table><tr class="sep"><td colspan="2">DHCP-LEASE (OPNSENSE)</td></tr>${leaseRows.map(rowHtml).join("")}</table>` : ""}
-      <div class="row"><button data-act="rename">Umbenennen</button><button data-act="${d.hidden ? "unhide" : "hide"}">${d.hidden ? "Einblenden" : "Ausblenden"}</button>${d.entity ? `<button data-act="more" data-entity="${esc(d.entity)}">Entität öffnen</button>` : ""}</div>`;
+      ${portRows ? `<table><tr class="sep"><td colspan="2">OFFENE PORTS${pinfo && pinfo.at ? ` · STAND ${esc(new Date(pinfo.at).toLocaleString(lang))}` : ""}</td></tr>${portRows.map(rowHtml).join("")}</table>` : ""}
+      <div class="row"><button data-act="rename">Umbenennen</button><button data-act="${d.hidden ? "unhide" : "hide"}">${d.hidden ? "Einblenden" : "Ausblenden"}</button>${d.ghost ? `<button data-act="forget">Vergessen</button>` : ""}${d.entity ? `<button data-act="more" data-entity="${esc(d.entity)}">Entität öffnen</button>` : ""}</div>`;
     this._showMenu(html, el, "info", d.key);
+    if (al) this._ack(d.key); // erst jetzt gilt der Hinweis als bestätigt
   }
 
   _openRename(key) {
@@ -843,7 +939,7 @@ class NetzwerkKarte extends HTMLElement {
       nodes.push({
         id: `h:${h.id}`, kind: h.main ? "main" : "hub", hubId: h.id, p, r: h.main ? 22 : 16,
         color: h.main ? COLORS.wlan : COLORS[h.link] || COLORS.mesh, online: h.online, name: h.name,
-        sub: `${h.ssid ? `${h.ssid} · ` : ""}${h.count} Geräte`, ip: h.ip || "",
+        sub: hubSub(h), ip: h.ip || "",
         shell: h.ring.n ? clamp(h.ring.r * 0.9 + 40, 90, 420) : 0, entity: h.entity || "",
       });
       if (!h.main) {
@@ -872,14 +968,16 @@ class NetzwerkKarte extends HTMLElement {
         if (sd && sd.hub === h.id && isFinite(sd.dx) && isFinite(sd.dy) && isFinite(sd.dz)) o = [sd.dx, sd.dy, sd.dz];
         nodes.push({
           id: `d:${d.key}`, kind: "dev", key: d.key, hubId: h.id, r: 8.5, color, online: d.online,
-          lease: !!d.lease, hidden: !!d.hidden, name: d.name, ip: d.ip || "", entity: d.entity,
+          lease: !!d.lease, hidden: !!d.hidden, alert: !!d.alert, ghost: !!d.ghost, last: d.last || 0, name: d.name, ip: d.ip || "", entity: d.entity,
           p: [hp[0] + o[0], hp[1] + o[1], hp[2] + o[2]],
         });
         links.push({ a: `h:${h.id}`, b: `d:${d.key}`, color, w: 1, online: d.online });
       });
     });
+    const svi = this._pos3["i:net"];
+    const inetP = svi && isFinite(svi.x) && isFinite(svi.y) && isFinite(svi.z) ? [svi.x, svi.y, svi.z] : [-120, 330, -110];
     nodes.push({
-      id: "i:net", kind: "inet", p: [-120, 330, -110], r: 24, color: m.internet.online ? COLORS.internet : COLORS.bad, online: true,
+      id: "i:net", kind: "inet", p: inetP, r: 24, color: m.internet.online ? COLORS.internet : COLORS.bad, online: true,
       name: m.internet.online ? "Internet online" : "Internet offline", entity: m.internet.entity,
     });
     links.push({ a: "i:net", b: `h:${MAIN.id}`, color: COLORS.internet, w: 1.6, online: m.internet.online });
@@ -1001,6 +1099,7 @@ class NetzwerkKarte extends HTMLElement {
     const proj = this._projFor(cam, Wc, Hc);
     const hitSet = this._hitSet;
     const searching = hitSet.size > 0;
+    const hitCol = this._hitColor();
     const reduce = !!(window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches);
     const phase = reduce ? 0.35 : (Date.now() % 1700) / 1700;
     const depthT = (z) => clamp((z + sc.R) / (2 * sc.R), 0, 1);
@@ -1052,7 +1151,7 @@ class NetzwerkKarte extends HTMLElement {
         ctx.moveTo(A.x, A.y);
         ctx.lineTo(B.x, B.y);
       };
-      const lc = lh ? COLORS.hit : l.color;
+      const lc = lh ? hitCol : l.color;
       if (!l.online && !lh) {
         ctx.setLineDash([2 * u, 5 * u]);
         ctx.strokeStyle = hexA(COLORS.offline, 0.35 * fade);
@@ -1078,34 +1177,37 @@ class NetzwerkKarte extends HTMLElement {
     pn.forEach(({ n, x, y, z, s }) => {
       const rr = n.r * u * (s / s0);
       const hit = hitSet.has(n.id);
-      const col = hit ? COLORS.hit : n.color;
+      const al = !!n.alert && !hit; // unbestätigte Änderung: rot, ohne Abdunkeln der anderen
+      const pulsing = hit || al;
+      const pc = al ? COLORS.alert : hitCol;
+      const col = pulsing ? pc : n.ghost ? COLORS.offline : n.color;
       const spr = this._sprite(col);
       const dimmed = searching && !hit ? 0.28 : 1;
-      ctx.globalAlpha = (n.hidden ? 0.4 : 0.45 + 0.55 * depthT(z)) * (n.online ? 1 : 0.65) * dimmed;
-      if (spr) ctx.drawImage(spr, x - rr * (hit ? 3.4 : 2.6), y - rr * (hit ? 3.4 : 2.6), rr * (hit ? 6.8 : 5.2), rr * (hit ? 6.8 : 5.2));
+      ctx.globalAlpha = (n.hidden ? 0.4 : 0.45 + 0.55 * depthT(z)) * (n.online ? 1 : 0.65) * dimmed * (n.ghost ? 0.7 : 1);
+      if (spr) ctx.drawImage(spr, x - rr * (pulsing ? 3.4 : 2.6), y - rr * (pulsing ? 3.4 : 2.6), rr * (pulsing ? 6.8 : 5.2), rr * (pulsing ? 6.8 : 5.2));
       ctx.beginPath();
       ctx.arc(x, y, rr, 0, 6.2832);
       ctx.fillStyle = "#0a1534";
       ctx.fill();
-      ctx.lineWidth = Math.max(1, rr * (hit ? 0.28 : 0.2));
-      ctx.strokeStyle = hit ? COLORS.hit : n.online ? n.color : COLORS.offline;
-      if (n.lease && !hit) ctx.setLineDash([rr * 0.55, rr * 0.4]);
+      ctx.lineWidth = Math.max(1, rr * (pulsing ? 0.28 : 0.2));
+      ctx.strokeStyle = pulsing ? pc : n.ghost ? "#7d889e" : n.online ? n.color : COLORS.offline;
+      if ((n.lease && !pulsing) || n.ghost) ctx.setLineDash([rr * 0.55, rr * 0.4]);
       ctx.stroke();
       ctx.setLineDash([]);
-      this._glyph(ctx, n.kind === "dev" ? "dev" : n.kind === "inet" ? "inet" : "router", x, y, rr, hit ? COLORS.hit : n.online ? n.color : COLORS.offline);
-      if (hit) {
+      this._glyph(ctx, n.kind === "dev" ? "dev" : n.kind === "inet" ? "inet" : "router", x, y, rr, pulsing ? pc : n.ghost ? "#7d889e" : n.online ? n.color : COLORS.offline);
+      if (pulsing) {
         ctx.globalAlpha = 1;
         for (let k = 0; k < 2; k++) {
           const t = (phase + k * 0.5) % 1; // pulsierende Ringe
           ctx.beginPath();
           ctx.arc(x, y, rr * (1.15 + 1.9 * t), 0, 6.2832);
-          ctx.strokeStyle = hexA(COLORS.hit, (1 - t) * 0.85);
+          ctx.strokeStyle = hexA(pc, (1 - t) * 0.85);
           ctx.lineWidth = Math.max(1.2, rr * 0.16);
           ctx.stroke();
         }
         if (n.id === curId) {
           const q = rr * 2.1;
-          ctx.strokeStyle = COLORS.hit;
+          ctx.strokeStyle = pc;
           ctx.lineWidth = Math.max(2, rr * 0.2);
           [[-1, -1], [1, -1], [-1, 1], [1, 1]].forEach(([sx, sy]) => {
             ctx.beginPath();
@@ -1193,8 +1295,8 @@ class NetzwerkKarte extends HTMLElement {
       ctx.fillText(o.n.name, o.x, o.y + rr + 14 * fs);
       ctx.fillStyle = "#8ea3d4";
       ctx.font = `400 ${11 * fs}px ${FONT}`;
-      ctx.fillText(o.n.sub, o.x, o.y + rr + 30 * fs);
-      if (this._config.show_ip !== false && o.n.ip) ctx.fillText(o.n.ip, o.x, o.y + rr + 44 * fs);
+      if (o.n.sub) ctx.fillText(o.n.sub, o.x, o.y + rr + 30 * fs);
+      if (this._config.show_ip !== false && o.n.ip) ctx.fillText(o.n.ip, o.x, o.y + rr + (o.n.sub ? 44 : 30) * fs);
       placed.push({ x0: o.x - 80 * fs, x1: o.x + 80 * fs, y0: o.y + rr + 4, y1: o.y + rr + 52 * fs });
     });
     pn.filter((o) => o.n.kind === "inet").forEach((o) => {
@@ -1226,6 +1328,16 @@ class NetzwerkKarte extends HTMLElement {
         if (!place(o, o.n.name, sub, false)) place(o, o.n.name, sub, true);
       });
     }
+    // unbestätigte Änderungen und verschwundene Geräte beschriften
+    pn.filter((o) => o.n.alert && !hitSet.has(o.n.id))
+      .slice(0, 8)
+      .forEach((o) => {
+        const sub = this._config.show_ip !== false && o.n.ip ? o.n.ip : "";
+        if (!place(o, o.n.name, sub, false)) place(o, o.n.name, sub, true);
+      });
+    pn.filter((o) => o.n.ghost)
+      .slice(0, 6)
+      .forEach((o) => place(o, o.n.name, `zuletzt ${ago(o.n.last)}`, false));
     const hv = pn.find((o) => o.n.id === this._hov && o.n.kind === "dev");
     if (hv) place(hv, hv.n.name, hv.n.ip || "", true);
 
@@ -1319,7 +1431,7 @@ class NetzwerkKarte extends HTMLElement {
     if (e.button === 0 && this._config.drag_nodes !== false && this._scene) {
       const rc = this._cv.getBoundingClientRect();
       const hit = this._pick(e.clientX - rc.left, e.clientY - rc.top);
-      if (hit && (hit.kind === "dev" || hit.kind === "hub")) {
+      if (hit && (hit.kind === "dev" || hit.kind === "hub" || hit.kind === "inet")) {
         const n = this._scene.nodes.find((q) => q.id === hit.id);
         const kids = hit.kind === "hub" ? this._scene.nodes.filter((q) => q.kind === "dev" && q.hubId === hit.hubId) : [];
         if (n) d.node = { n, s: hit.s, p0: n.p.slice(), kids: kids.map((k) => ({ n: k, p0: k.p.slice() })) };
@@ -1373,7 +1485,7 @@ class NetzwerkKarte extends HTMLElement {
 
   _commitMove3(n) {
     const r = (v) => Math.round(v * 10) / 10;
-    if (n.kind === "hub") {
+    if (n.kind === "hub" || n.kind === "inet") {
       this._persist(POS3_KEY, "_pos3", n.id, { x: r(n.p[0]), y: r(n.p[1]), z: r(n.p[2]) });
       return;
     }
@@ -1398,6 +1510,152 @@ class NetzwerkKarte extends HTMLElement {
       const hit = this._pick(d.x - r.left, d.y - r.top);
       if (hit && hit.kind === "dev") this._openRename(hit.key);
     }
+  }
+
+  // ---------- Änderungserkennung ----------
+  // Merkt sich pro Benutzer alle bekannten Geräte. Neue Geräte, MAC-Wechsel und IP-Wechsel bei festen Leases
+  // bleiben als Hinweis (rot pulsierend), bis das Detailfenster des Knotens geöffnet wurde.
+  _syncKnown() {
+    if (!this._namesLoaded || !this._m || !this._hass) return;
+    const seen = this._m.seen;
+    if (!seen || !seen.length) return;
+    const wc = { new: true, mac: true, ip: true, ...(this._config.watch || {}) };
+    const now = Date.now();
+    const known = this._known;
+    const first = Object.keys(known).length === 0;
+    const seenKeys = new Set(seen.map((x) => x.key));
+    const patch = {};
+    let created = 0;
+    const entry = (x, extra) => ({ n: x.orig, ip: x.ip || "", m: x.mac || "", e: x.entity || "", f: now, l: now, on: x.online, ...extra });
+    for (const x of seen) {
+      const b = known[x.key];
+      if (!b) {
+        if (first) {
+          patch[x.key] = entry(x);
+          continue;
+        }
+        if (!x.online) continue; // unbekanntes, aktuell offline gemeldetes Gerät (z. B. nach "Vergessen"): erst beim Auftauchen melden
+        const old = Object.entries(known).find(
+          ([k, v]) => !(k in patch) && !seenKeys.has(k) && ((x.ip && v.ip === x.ip) || (x.orig && v.n === x.orig))
+        );
+        if (old) {
+          patch[old[0]] = null;
+          if (wc.mac) {
+            patch[x.key] = entry(x, { f: old[1].f || now, a: { t: "mac", at: now, p: old[1].m || old[0] } });
+            created++;
+          } else patch[x.key] = entry(x, { f: old[1].f || now });
+        } else if (wc.new) {
+          patch[x.key] = entry(x, { a: { t: "new", at: now } });
+          created++;
+        } else patch[x.key] = entry(x);
+        continue;
+      }
+      let nb = null;
+      const upd = () => (nb = nb || { ...b });
+      if (x.ip && b.ip && x.ip !== b.ip) {
+        upd();
+        if (wc.ip && x.st && !nb.a) {
+          nb.a = { t: "ip", at: now, p: b.ip };
+          created++;
+        } else nb.pi = b.ip; // dynamische Adresse: nur Hinweis im Detailfenster
+        nb.ip = x.ip;
+      } else if (x.ip && !b.ip) {
+        upd();
+        nb.ip = x.ip;
+      }
+      if (x.mac && !b.m) {
+        upd();
+        nb.m = x.mac;
+      }
+      if (x.orig && x.orig !== b.n) {
+        upd();
+        nb.n = x.orig;
+      }
+      if (x.online !== b.on) {
+        upd();
+        nb.on = x.online;
+        nb.l = now;
+      } else if (x.online && now - (b.l || 0) > 3600000) {
+        upd();
+        nb.l = now;
+      }
+      if (nb) patch[x.key] = nb;
+    }
+    for (const [k, b] of Object.entries(known)) {
+      if (seenKeys.has(k) || k in patch) continue;
+      if (b.on !== false) patch[k] = { ...b, on: false, l: now };
+    }
+    if (!Object.keys(patch).length) return;
+    if (created) this._autoAlert = true;
+    this._persistMap(KNOWN_KEY, "_known", patch, false);
+  }
+
+  // Änderungsmodus: Suchfeld zeigt den Namen, die Ansicht dreht zum ersten unbestätigten Knoten
+  _startAlerts() {
+    const ids = this._alertIds();
+    if (!ids.length || !this._m) return;
+    if (this._q && !this._qAlert) return; // der Benutzer sucht gerade selbst
+    this._alertShown = true;
+    this._qAlert = true;
+    this._hitIdx = -1;
+    this._refreshHits();
+    this._applySearch();
+    this._goto(ids[0]);
+  }
+
+  _ack(key) {
+    const b = this._known[key];
+    if (!b || !b.a) return;
+    const nb = { ...b };
+    delete nb.a;
+    this._persistMap(KNOWN_KEY, "_known", { [key]: nb }, true);
+    const d = this._m && this._m.devices.find((x) => x.key === key);
+    if (d) d.alert = null;
+    const n = this._scene && this._scene.nodes.find((x) => x.id === `d:${key}`);
+    if (n) n.alert = false;
+    if (this._m) {
+      this._m.alertCount = this._m.devices.filter((x) => x.alert).length;
+      this._key = JSON.stringify(this._m); // kein Neuzeichnen durch die Bestätigung, das Infofenster bleibt offen
+    }
+    const e = this._els[`d:${key}`];
+    if (e && e.node) e.node.classList.remove("alert");
+    this._refreshHits();
+    this._updateSearchUI();
+    this._applySearch();
+  }
+
+  _ackAll() {
+    const patch = {};
+    for (const [k, b] of Object.entries(this._known)) {
+      if (!b.a) continue;
+      const nb = { ...b };
+      delete nb.a;
+      patch[k] = nb;
+    }
+    this._qAlert = false;
+    this._q = "";
+    this._hitIdx = -1;
+    if (Object.keys(patch).length) this._persistMap(KNOWN_KEY, "_known", patch, false);
+    else {
+      this._key = "";
+      this._update();
+    }
+  }
+
+  // ---------- Offene Ports (von tools/portscan.py gemeldet) ----------
+  _portsInfo() {
+    const pc = this._config.ports;
+    if (!pc || !pc.entity || !this._hass) return null;
+    const st = this._hass.states[pc.entity];
+    const a = st && st.attributes;
+    const hosts = a && a[pc.attribute || "hosts"];
+    return { hosts: hosts && typeof hosts === "object" ? hosts : {}, at: (a && a.scanned_at) || (st && st.last_changed) || null, ok: !!st };
+  }
+
+  _portsFor(ip) {
+    const info = this._portsInfo();
+    if (!info || !ip || !Array.isArray(info.hosts[ip])) return null;
+    return info.hosts[ip].map((x) => (Array.isArray(x) ? { port: x[0], proto: x[1] || "tcp", svc: x[2] || "" } : { port: x.port, proto: x.proto || "tcp", svc: x.service || x.svc || "" }));
   }
 
   // ---------- Suche ----------
@@ -1426,6 +1684,8 @@ class NetzwerkKarte extends HTMLElement {
       const parts = [
         d.name, d.orig, d.key, d.ip, d.mac, d.entity, hub && hub.name, hub && hub.ssid, LABELS[d.connection] || d.connection,
         st && st.state, d.lease ? "dhcp lease" : "", d.online ? "online" : "offline",
+        d.ghost ? "verschwunden" : "", d.alert ? ALERT_TITLE[d.alert.t].toLowerCase() : "",
+        ...(this._portsFor(d.ip) || []).map((x) => `${x.port}/${x.proto} ${x.port} ${x.svc}`),
         ...Object.values(a).map(flat), ...(lr ? Object.values(lr).map(flat) : []),
       ];
       const compact = [d.mac, a.mac, lr && lr.hwaddr].filter(Boolean).map((x) => low(x).replace(/[^0-9a-f]/g, "")).join(" ");
@@ -1434,12 +1694,28 @@ class NetzwerkKarte extends HTMLElement {
     return hs;
   }
 
+  _alertIds() {
+    return ((this._m && this._m.devices) || []).filter((d) => d.alert).sort((x, y) => x.alert.at - y.alert.at).map((d) => `d:${d.key}`);
+  }
+
+  _hitColor() {
+    return this._qAlert ? COLORS.alert : COLORS.hit;
+  }
+
   _refreshHits() {
-    const terms = this._terms();
     const prev = this._hits[this._hitIdx];
-    if (!terms.length || !this._m || !this._hass) this._hits = [];
-    else {
-      this._hits = [...this._haystacks(this._m).entries()].filter(([, txt]) => terms.every((t) => txt.includes(t))).map(([id]) => id);
+    if (this._qAlert) {
+      this._hits = this._alertIds();
+      if (!this._hits.length) {
+        this._qAlert = false;
+        this._q = "";
+        const inp = this._root.querySelector(".sinput");
+        if (inp) inp.value = "";
+      }
+    } else {
+      const terms = this._terms();
+      if (!terms.length || !this._m || !this._hass) this._hits = [];
+      else this._hits = [...this._haystacks(this._m).entries()].filter(([, txt]) => terms.every((t) => txt.includes(t))).map(([id]) => id);
     }
     this._hitSet = new Set(this._hits);
     this._hitIdx = prev ? this._hits.indexOf(prev) : -1;
@@ -1447,6 +1723,7 @@ class NetzwerkKarte extends HTMLElement {
 
   _setQuery(q) {
     this._q = q;
+    this._qAlert = false;
     this._hitIdx = -1;
     this._refreshHits();
     this._applySearch();
@@ -1462,7 +1739,10 @@ class NetzwerkKarte extends HTMLElement {
 
   _applySearch2D() {
     const sc = this._root.querySelector(".scroll");
-    if (sc) sc.classList.toggle("searching", this._hitSet.size > 0);
+    if (sc) {
+      sc.classList.toggle("searching", this._hitSet.size > 0);
+      sc.classList.toggle("qalert", this._qAlert);
+    }
     const cur = this._hits[this._hitIdx];
     Object.entries(this._els).forEach(([id, e]) => {
       const h = this._hitSet.has(id);
@@ -1494,20 +1774,42 @@ class NetzwerkKarte extends HTMLElement {
     const box = this._root.querySelector(".searchbox");
     const chip = this._root.querySelector(".shits");
     const drop = this._root.querySelector(".sdrop");
+    const tag = this._root.querySelector(".stag");
     if (!box || !chip || !drop) return;
     const n = this._hits.length;
+    const qa = this._qAlert && n > 0;
+    const alerts = this._m ? this._m.devices.filter((d) => d.alert).length : 0;
+    const cur = this._hits[this._hitIdx];
     box.classList.toggle("has", !!this._q);
-    chip.hidden = !this._q;
-    chip.classList.toggle("none", !!this._q && n === 0);
-    chip.innerHTML = !this._q
-      ? ""
-      : n
-        ? `<span>${this._hitIdx >= 0 ? `${this._hitIdx + 1}/${n}` : n} Treffer</span><button data-search="prev" aria-label="Vorheriger Treffer">◀</button><button data-search="next" aria-label="Nächster Treffer">▶</button>`
+    box.classList.toggle("qa", qa);
+    if (tag) {
+      const cd = qa && cur && this._m ? this._m.devices.find((x) => `d:${x.key}` === cur) : null;
+      tag.hidden = !(cd && cd.alert);
+      if (cd && cd.alert) tag.textContent = ALERT_TAG[cd.alert.t] || "";
+    }
+    const idx = this._hitIdx >= 0 ? `${this._hitIdx + 1}/${n}` : `${n}`;
+    chip.className = "shits";
+    if (qa) {
+      chip.classList.add("alert");
+      chip.hidden = false;
+      chip.innerHTML = `<span>${idx} ${n === 1 ? "Änderung" : "Änderungen"}</span><button data-search="prev" aria-label="Vorherige Änderung">◀</button><button data-search="next" aria-label="Nächste Änderung">▶</button><button class="ackall" data-search="ackall">Alle bestätigen</button>`;
+    } else if (this._q) {
+      chip.hidden = false;
+      chip.classList.toggle("none", n === 0);
+      chip.innerHTML = n
+        ? `<span>${idx} Treffer</span><button data-search="prev" aria-label="Vorheriger Treffer">◀</button><button data-search="next" aria-label="Nächster Treffer">▶</button>`
         : `<span>Keine Treffer</span>`;
-    const show = this._sfocus && n > 0;
+    } else if (alerts) {
+      chip.classList.add("alert", "idle");
+      chip.hidden = false;
+      chip.innerHTML = `<button class="wide" data-search="alerts">● ${alerts} ${alerts === 1 ? "Änderung" : "Änderungen"}</button>`;
+    } else {
+      chip.hidden = true;
+      chip.innerHTML = "";
+    }
+    const show = this._sfocus && n > 0 && !qa;
     drop.hidden = !show;
     if (!show) return;
-    const cur = this._hits[this._hitIdx];
     const items = this._hits.slice(0, 7).map((id) => {
       const i = this._hitInfo(id);
       return i
@@ -1525,7 +1827,9 @@ class NetzwerkKarte extends HTMLElement {
         inp.focus();
       }
       this._setQuery("");
-    } else if (act === "next") this._stepHit(1);
+    } else if (act === "alerts") this._startAlerts();
+    else if (act === "ackall") this._ackAll();
+    else if (act === "next") this._stepHit(1);
     else if (act === "prev") this._stepHit(-1);
   }
 
@@ -1541,6 +1845,12 @@ class NetzwerkKarte extends HTMLElement {
     const i = this._hits.indexOf(id);
     if (i < 0) return;
     this._hitIdx = i;
+    if (this._qAlert) {
+      const dd = this._m && this._m.devices.find((x) => `d:${x.key}` === id);
+      this._q = dd ? dd.name : this._q;
+      const inp = this._root.querySelector(".sinput");
+      if (inp) inp.value = this._q;
+    }
     this._updateSearchUI();
     this._closeMenu(true);
     if (this._is3d()) {
@@ -1630,12 +1940,12 @@ class NetzwerkKarte extends HTMLElement {
 
   // Pulsieren der Treffer in 3D: nur solange es Treffer gibt
   _startPulse() {
-    if (this._pulsing || !this._hitSet.size) return;
+    if (this._pulsing || !(this._hitSet.size || (this._m && this._m.alertCount))) return;
     if (window.matchMedia && window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
     this._pulsing = true;
     const tick = () => {
       if (!this._pulsing) return;
-      if (!this.isConnected || !this._is3d() || !this._hitSet.size) {
+      if (!this.isConnected || !this._is3d() || !(this._hitSet.size || (this._m && this._m.alertCount))) {
         this._pulsing = false;
         return;
       }
@@ -1774,6 +2084,14 @@ class NetzwerkKarte extends HTMLElement {
     this._m = model;
     this._refreshHits();
     this._draw(model);
+    this._syncKnown();
+    if (this._autoAlert) {
+      this._autoAlert = false;
+      this._startAlerts();
+    } else if (!this._alertShown && this._namesLoaded && model.alertCount && !this._q) {
+      this._alertShown = true;
+      setTimeout(() => this._startAlerts(), 350);
+    }
   }
 
   _leaseRows() {
@@ -1860,6 +2178,17 @@ class NetzwerkKarte extends HTMLElement {
     const incl = c.include.map((r) => new RegExp(r, "i"));
     const excl = c.exclude.map((r) => new RegExp(r, "i"));
 
+    const seenList = [];
+    const staticIdx = new Set();
+    for (const r of this._leaseRows()) {
+      const f = leaseFields(r);
+      if ((Array.isArray(r.is_reserved) && r.is_reserved.length) || /static|statisch/i.test(String(r.lease_type || ""))) {
+        if (f.mac) staticIdx.add(f.mac);
+        if (f.ip) staticIdx.add(f.ip);
+      }
+    }
+    const isStatic = (ip, mac) => !!((mac && staticIdx.has(mac)) || (ip && staticIdx.has(ip)));
+
     if (c.auto_discover) {
       for (const [eid, s] of Object.entries(st)) {
         if (!eid.startsWith("device_tracker.")) continue;
@@ -1877,6 +2206,7 @@ class NetzwerkKarte extends HTMLElement {
         const o = override(eid, name, mac);
         if (o.hidden) continue;
         const online = isOnline(s.state);
+        seenList.push({ key, name: custom || o.name || name, orig: name, ip, mac, entity: eid, online, st: isStatic(ip, mac) });
         if (!online && !c.show_offline) continue;
         const dev = {
           entity: eid, key, orig: name, custom: !!custom, ip, mac, name: custom || o.name || name,
@@ -1894,6 +2224,10 @@ class NetzwerkKarte extends HTMLElement {
       if (d.entity) for (const [k, v] of devs) if (v.entity === d.entity) devs.delete(k);
       const key = d.entity || `manual:${name}`;
       const custom = this._names[key] || "";
+      if (!(d.entity && seenList.some((x) => x.entity === d.entity))) {
+        const mm = normMac(s?.attributes?.mac);
+        seenList.push({ key, name: custom || name, orig: name, ip, mac: mm, entity: d.entity || "", online: d.entity ? isOnline(s?.state) : true, st: isStatic(ip, mm) });
+      }
       devs.set(key, {
         entity: d.entity || "", key, orig: name, custom: !!custom, ip, mac: normMac(s?.attributes?.mac), name: custom || name,
         hub: assign(d.hub, ip, null).id, connection: d.connection || c.default_connection,
@@ -1927,6 +2261,7 @@ class NetzwerkKarte extends HTMLElement {
         if (seen.has(key)) continue;
         seen.add(key);
         leaseCount++;
+        seenList.push({ key, name: custom || f.host || f.mac || f.ip, orig: f.host || f.mac || f.ip, ip: f.ip, mac: f.mac, entity: "", online: true, st: isStatic(f.ip, f.mac) });
         if (!leasesVisible) continue;
         devs.set(key, {
           entity: "", key, orig: f.host || f.mac || f.ip, custom: !!custom, ip: f.ip, mac: f.mac,
@@ -1943,7 +2278,32 @@ class NetzwerkKarte extends HTMLElement {
       if (this._showHidden) dv.hidden = true;
       else devs.delete(k);
     }
+    // Verschwundene Geräte: früher gesehen, seit mehr als ghost_after Stunden nicht mehr online
+    const wc = { ghosts: true, ghost_after: 24, ...(c.watch || {}) };
+    let ghostCount = 0;
+    if (wc.ghosts !== false && this._namesLoaded) {
+      const now = Date.now();
+      const have = new Set([...devs.values()].map((x) => x.key));
+      for (const [k, b] of Object.entries(this._known)) {
+        if (b.on !== false || b.a || have.has(k)) continue;
+        if (now - (b.l || 0) < Number(wc.ghost_after) * 3600000) continue;
+        if (this._opts[`hide:${k}`] === "1") continue;
+        ghostCount++;
+        if (this._opts.ghosts === "hide") continue;
+        const gip = b.ip || "";
+        devs.set(`ghost:${k}`, {
+          entity: b.e || "", key: k, orig: b.n || k, custom: !!this._names[k], ip: gip, mac: b.m || "", name: this._names[k] || b.n || k,
+          hub: assign(null, gip, null).id, connection: c.default_connection, online: false, icon: iconFor(b.n || ""), ghost: true, last: b.l || 0,
+        });
+      }
+    }
+    for (const dv of devs.values()) {
+      const b = this._known[dv.key];
+      dv.alert = b && b.a ? { t: b.a.t, at: b.a.at, p: b.a.p || "" } : null;
+    }
     const devices = [...devs.values()].sort((a, b) => a.hub.localeCompare(b.hub) || a.name.localeCompare(b.name));
+    const seenMap = new Map();
+    seenList.forEach((x) => seenMap.set(x.key, x));
 
     const stats = c.stats.map((t) => {
       const s = st[t.entity];
@@ -1966,7 +2326,10 @@ class NetzwerkKarte extends HTMLElement {
     });
 
     const internet = { online: c.internet_entity ? isOnline(st[c.internet_entity]?.state) : true, entity: c.internet_entity || "" };
-    return { hubs, devices, stats, internet, leaseCount, leasesVisible, hiddenCount, showHidden: !!this._showHidden };
+    return {
+      hubs, devices, stats, internet, leaseCount, leasesVisible, hiddenCount, showHidden: !!this._showHidden,
+      seen: [...seenMap.values()], alertCount: devices.filter((x) => x.alert).length, ghostCount,
+    };
   }
 
   _layout(m) {
@@ -1979,7 +2342,7 @@ class NetzwerkKarte extends HTMLElement {
     const hubById = Object.fromEntries(m.hubs.map((h) => [h.id, h]));
     const MAIN = m.hubs[0];
     const labelSize = (d) => {
-      const ip = showIp ? d.ip || "" : "";
+      const ip = d.ghost ? `zuletzt ${ago(d.last)}` : showIp ? d.ip || "" : "";
       const tl = Math.min(d.name.length, maxN);
       return { ip, w: Math.round(Math.max(tl * 6.3, ip.length * 5.6) + 16), h: ip ? 32 : 20 };
     };
@@ -2007,7 +2370,8 @@ class NetzwerkKarte extends HTMLElement {
         h.py = (h.y / 100) * H;
       } else h.pin = false;
     });
-    const INET = { px: MAIN.px, py: MAIN.py - 230 };
+    const spi = this._pos["i:net"];
+    const INET = spi && isFinite(spi.x) && isFinite(spi.y) ? { px: spi.x, py: spi.y } : { px: MAIN.px, py: MAIN.py - 230 };
     this._inet = INET;
     const pseudo = { px: INET.px, py: INET.py, pin: true, ring: { n: 0, r: 0 }, radial: false, fixedReach: 150 };
     const reach = (h) => h.fixedReach ?? (h.ring.n ? h.ring.r + (h.radial ? 24 + 150 : 60) : 60);
@@ -2097,7 +2461,7 @@ class NetzwerkKarte extends HTMLElement {
       const rr = h.main ? 32 : 26;
       box(h.px - rr - 3, h.py - rr - 3, h.px + rr + 3, h.py + rr + 3);
       const y0 = h.main ? 56 : 50;
-      const sub = `${h.ssid ? `${h.ssid} · ` : ""}${h.count} Geräte`;
+      const sub = hubSub(h);
       const ww = Math.max(h.name.length * 8.4, sub.length * 6.2, showIp && h.ip ? h.ip.length * 5.8 : 0) + 8;
       box(h.px - ww / 2, h.py + y0 - 14, h.px + ww / 2, h.py + y0 + (showIp && h.ip ? 36 : 20));
     });
@@ -2218,6 +2582,7 @@ class NetzwerkKarte extends HTMLElement {
     this._cur = {};
     m.hubs.forEach((h) => (this._cur[`h:${h.id}`] = { x: h.px, y: h.py }));
     m.devices.forEach((d) => (this._cur[`d:${d.key}`] = { x: d.px, y: d.py }));
+    this._cur["i:net"] = { x: this._inet.px, y: this._inet.py };
     const main = m.hubs[0];
     const hubById = Object.fromEntries(m.hubs.map((h) => [h.id, h]));
     let links = "";
@@ -2235,14 +2600,15 @@ class NetzwerkKarte extends HTMLElement {
         <circle class="ring" r="${r}" fill="#0c1530" stroke="${color}" stroke-width="2"/>
         <circle class="pulse" r="${r}"/><circle class="pulse p2" r="${r}"/>
         <foreignObject x="${-r}" y="${-r}" width="${r * 2}" height="${r * 2}"><div xmlns="http://www.w3.org/1999/xhtml"><ha-icon icon="${esc(icon)}"></ha-icon></div></foreignObject>
+        ${/\bghost\b/.test(extra) ? `<g class="gbadge"><circle cx="12" cy="-12" r="6.5"/><text x="12" y="-8.5">!</text></g>` : ""}
       </g>`;
 
     // Internet
     const ix = this._inet.px;
     const iy = this._inet.py;
     links += line(ix, iy, main.px, main.py, COLORS.internet, m.internet.online, 2, "i:net", `h:${main.id}`);
-    nodes += node(ix, iy, "mdi:earth", m.internet.online ? COLORS.internet : COLORS.bad, true, m.internet.entity, 26);
-    labels += `<text class="hubname" x="${ix + 38}" y="${iy + 5}" fill="#f4f7ff" font-size="14" font-weight="700">${m.internet.online ? "Internet online" : "Internet offline"}</text>`;
+    nodes += node(ix, iy, "mdi:earth", m.internet.online ? COLORS.internet : COLORS.bad, true, m.internet.entity, 26, "", "", "", "i:net");
+    labels += `<g class="lab" data-lab="i:net" data-dx="0" data-dy="0" transform="translate(${ix.toFixed(1)} ${iy.toFixed(1)})"><text class="hubname" x="38" y="5" fill="#f4f7ff" font-size="14" font-weight="700">${m.internet.online ? "Internet online" : "Internet offline"}</text></g>`;
 
     // Verbindungen Hub -> Parent
     m.hubs.slice(1).forEach((h) => {
@@ -2260,12 +2626,12 @@ class NetzwerkKarte extends HTMLElement {
       const y0 = h.main ? 56 : 50;
       labels += `<g class="lab" data-lab="h:${esc(h.id)}" data-dx="0" data-dy="0" transform="translate(${h.px.toFixed(1)} ${h.py.toFixed(1)})">
         <text class="hubname" x="0" y="${y0}" text-anchor="middle" fill="#f4f7ff" font-size="14" font-weight="700">${esc(h.name)}</text>
-        <text class="count" x="0" y="${y0 + 16}" text-anchor="middle" fill="#8ea3d4" font-size="11">${esc(h.ssid ? `${h.ssid} · ` : "")}${h.count} Geräte</text>
-        ${showIp && h.ip ? `<text class="count" x="0" y="${y0 + 31}" text-anchor="middle" fill="#8ea3d4" font-size="10">${esc(h.ip)}</text>` : ""}</g>`;
+        ${hubSub(h) ? `<text class="count" x="0" y="${y0 + 16}" text-anchor="middle" fill="#8ea3d4" font-size="11">${esc(hubSub(h))}</text>` : ""}
+        ${showIp && h.ip ? `<text class="count" x="0" y="${y0 + (hubSub(h) ? 31 : 16)}" text-anchor="middle" fill="#8ea3d4" font-size="10">${esc(h.ip)}</text>` : ""}</g>`;
     });
     m.devices.forEach((d) => {
       const color = d.online ? COLORS[d.connection] || COLORS.wlan : COLORS.offline;
-      nodes += node(d.px, d.py, d.icon, color, d.online, d.entity, 17, `${d.lease ? "lease " : ""}${d.hidden ? "hid" : ""}`, "", d.key, `d:${d.key}`);
+      nodes += node(d.px, d.py, d.icon, color, d.online, d.entity, 17, `${d.lease ? "lease " : ""}${d.hidden ? "hid " : ""}${d.alert ? "alert " : ""}${d.ghost ? "ghost" : ""}`, "", d.key, `d:${d.key}`);
       const L = d.lab;
       labels += L.mode === "radial" ? this._radialPill(d, L) : this._pill(d.name, d.px + L.ox, d.py + L.oy, L.side, `d:${d.key}`, L.ox, L.oy, L.ip);
     });
@@ -2289,6 +2655,11 @@ class NetzwerkKarte extends HTMLElement {
         `<span data-toggle="leases" class="${m.leasesVisible ? "" : "inactive"}" style="--c:${COLORS.dhcp}" role="button" tabindex="0" title="Klicken zum Ein- oder Ausblenden"><b></b>${LABELS.dhcp} (${m.leaseCount})</span>`
       );
     }
+    if (m.ghostCount) {
+      chips.push(
+        `<span data-toggle="ghosts" class="${m.ghostCount && this._opts.ghosts === "hide" ? "inactive" : ""}" style="--c:${COLORS.offline}" role="button" tabindex="0" title="Verschwundene Geräte ein- oder ausblenden"><b></b>Verschwunden (${m.ghostCount})</span>`
+      );
+    }
     if (m.hiddenCount) {
       chips.push(
         `<span data-toggle="hidden" class="${m.showHidden ? "" : "inactive"}" style="--c:${COLORS.offline}" role="button" tabindex="0" title="Einzeln ausgeblendete Geräte anzeigen"><b></b>Ausgeblendet (${m.hiddenCount})</span>`
@@ -2308,7 +2679,7 @@ class NetzwerkKarte extends HTMLElement {
               c.drag_nodes === false ? "" : `<button data-zoom="layout" title="Gespeicherte Positionen dieser Ansicht zurücksetzen">▦</button>`
             }`
           }</div>`;
-    const searchHtml = `<div class="searchbox${this._q ? " has" : ""}"><svg class="sicon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="6" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M15 15l6 6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg><input class="sinput" type="text" inputmode="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Suchen: Name, IP, MAC, Hersteller …" aria-label="Suche" value="${esc(this._q)}"><button class="sclear" data-search="clear" aria-label="Suche löschen" title="Löschen">×</button><div class="sdrop" hidden></div></div><div class="shits" hidden></div>`;
+    const searchHtml = `<div class="searchbox${this._q ? " has" : ""}"><svg class="sicon" viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><circle cx="10" cy="10" r="6" fill="none" stroke="currentColor" stroke-width="2.4"/><path d="M15 15l6 6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg><input class="sinput" type="text" inputmode="search" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="Suchen: Name, IP, MAC, Hersteller …" aria-label="Suche" value="${esc(this._q)}"><span class="stag" hidden></span><button class="sclear" data-search="clear" aria-label="Suche löschen" title="Löschen">×</button><div class="sdrop" hidden></div></div><div class="shits" hidden></div>`;
     this._root.innerHTML = `<style>${STYLE}</style>
       <ha-card>
         <header>

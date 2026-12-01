@@ -151,6 +151,57 @@ Die Zeichenfläche passt sich dem Inhalt an. Router mit vielen Geräten (mehr al
 
 Mit `label_mode: radial` oder `label_mode: horizontal` erzwingst du eine Darstellung für alle Router. Router, die du per `x`/`y` in Prozent festlegst oder per Maus verschiebst, bleiben an ihrem Platz.
 
+## Änderungen erkennen: neu, MAC, IP, verschwunden
+
+Die Karte merkt sich pro Benutzer alle bekannten Geräte. Beim allerersten Start gilt der aktuelle Stand als Ausgangslage, es gibt also keine Hinweise und die Ansicht bleibt wie gewohnt. Danach meldet sie:
+
+- **Neues Gerät** (unbekannte MAC oder Entität).
+- **MAC geändert:** ein Gerät mit gleicher IP oder gleichem Namen taucht mit anderer MAC auf, während die alte MAC nicht mehr gesehen wird.
+- **IP geändert:** nur bei Geräten mit **fester Zuweisung** (statische Lease in OPNsense). Bei dynamischen Adressen zeigt das Detailfenster nur die frühere IP an, ohne Alarm.
+
+Ein gemeldeter Knoten **pulsiert rot**, bis du sein Detailfenster geöffnet hast. Bei einer Meldung trägt die Karte den Namen in das Suchfeld ein (mit Kennzeichen *NEU*, *MAC GEÄNDERT* oder *IP GEÄNDERT*) und dreht die Ansicht wie bei einer Suche zum Knoten. Das geschieht einmal pro Meldung, beim Öffnen der Seite einmal für noch unbestätigte Hinweise. Mit ◀ ▶ gehst du durch mehrere Hinweise, *Alle bestätigen* quittiert alle auf einmal. Gibt es keine Änderung, bleibt alles wie bisher.
+
+**Verschwundene Geräte** erscheinen **grau und gestrichelt** mit kleinem Ausrufezeichen und dem Etikett *zuletzt gesehen vor …*, sobald ein bekanntes Gerät länger als `ghost_after` Stunden (Standard 24) nicht mehr online war. Es gibt keinen Alarm. Der Legendeneintrag *Verschwunden (n)* blendet sie ein und aus. Im Detailfenster entfernt *Vergessen* das Gerät, danach wird es bei der Rückkehr wieder als neu gemeldet.
+
+```yaml
+watch:
+  new: true         # neue Geräte melden
+  mac: true         # MAC-Wechsel melden
+  ip: true          # IP-Wechsel bei festen Leases melden
+  ghosts: true      # verschwundene Geräte anzeigen
+  ghost_after: 24   # Stunden ohne Lebenszeichen bis "verschwunden"
+```
+
+## Internet-Knoten verschieben
+
+Der Internet-Knoten lässt sich wie die anderen Knoten in **2D und 3D** mit gedrückter linker Maustaste verschieben. Ein Doppelklick stellt die Standardposition wieder her. Wie bei Routern ohne Geräte steht unter OPNsense nun keine Anzeige "0 Geräte" mehr.
+
+## Offene Ports im Detailfenster (nmap)
+
+Ein Browser kann keine Ports scannen, deshalb braucht die Karte keine weitere Software, aber einen Helfer im Hintergrund: `tools/portscan.py` läuft unsichtbar (z. B. nachts per Cron) auf einem Rechner in deinem Netz, scannt mit **nmap** und meldet das Ergebnis an einen Home-Assistant-Sensor. Die Karte zeigt es im Detailfenster unter *Offene Ports* und macht es durchsuchbar (z. B. Suche nach `ssh` oder `445`).
+
+1. **nmap und Python 3** auf einem Linux-Rechner im Netz installieren (Raspberry Pi, NAS, Server). Das Skript braucht keine Root-Rechte.
+2. In Home Assistant ein **Langzeit-Zugriffstoken** erzeugen (*Profil → Sicherheit*) und in einer Datei speichern, die nur du lesen darfst (z. B. `/etc/netzwerk-portscan.token`, `chmod 600`).
+3. Probelauf, ohne etwas zu senden: `python3 portscan.py --targets 192.168.4.0/24 --dry-run`
+4. Planen, zum Beispiel jede Nacht um 3:15 Uhr mit `crontab -e`:
+   ```
+   15 3 * * * python3 /opt/netzwerk/portscan.py --targets 192.168.3.0/24 192.168.4.0/24 192.168.5.0/24 --ha-url http://192.168.4.50:8123 --token-file /etc/netzwerk-portscan.token
+   ```
+5. In der Kartenkonfiguration eintragen:
+   ```yaml
+   ports:
+     entity: sensor.netzwerk_ports
+   ```
+6. In `configuration.yaml` den Sensor aus der Datenbank ausnehmen:
+   ```yaml
+   recorder:
+     exclude:
+       entities:
+         - sensor.netzwerk_ports
+   ```
+
+Hinweise: Das Skript akzeptiert nur private Adressbereiche (öffentliche nur mit `--allow-public`) und prüft standardmäßig die 100 häufigsten Ports (`--top-ports`, oder eigene Liste mit `--ports 22,80,443,445`). Scanne nur Netze, für die du verantwortlich bist. Ein per Programmierschnittstelle gesetzter Sensor ist nach einem Neustart von Home Assistant leer, bis der nächste Scan läuft. Plane daher zusätzlich einen Lauf beim Start (`@reboot`, mit etwas Wartezeit). Die Diensteangabe stammt aus der nmap-Tabelle und ist eine Vermutung nach der Portnummer, keine Erkennung des tatsächlichen Dienstes.
+
 ## Gespeicherte Positionen
 
 Verschobene Knoten, ausgeblendete Geräte und die Lease-Einstellung merkt sich die Karte wie die eigenen Namen in den Benutzerdaten von Home Assistant (Schlüssel `netzwerk-karte-positionen`) und zusätzlich im Browser. Geräte werden relativ zu ihrem Router gespeichert. Verschiebst du den Router, folgen deshalb auch Geräte mit gespeicherter Position. Neue Geräte ordnet die Karte weiterhin automatisch an. Das Verschieben funktioniert mit der Maus, nicht per Touch.
@@ -174,6 +225,8 @@ Ein vollständiges Beispiel steht in [`examples/karte.yaml`](examples/karte.yaml
 | `main` | `Router`, x 50, y 34 | Hauptknoten in der Mitte: `name`, `x`, `y`, `icon`, `entity`, `subnet` |
 | `hubs` | – | Weitere Knoten: `name`, `ssid`, `subnet` (CIDR, auch Liste), `ip`, `mac`, `url`, `gateway`, `links`, `id`, `match`, `parent`, `link` (`lan`/`mesh`/`wlan`), `x`, `y`, `icon`, `entity` |
 | `leases` | – | OPNsense-DHCP-Leases abgleichen: `entity`, `attribute` (Standard `rows`), `include`, `exclude`, `show` (`false` = zunächst ausgeblendet) |
+| `watch` | siehe oben | Änderungserkennung: `new`, `mac`, `ip`, `ghosts`, `ghost_after` |
+| `ports` | – | Offene Ports anzeigen: `entity` (Sensor von `tools/portscan.py`), `attribute` (Standard `hosts`) |
 | `show_ip` | `true` | IP-Adresse unter dem Namen von Geräten und Routern anzeigen |
 | `drag_nodes` | `true` | Knoten per Maus verschiebbar (2D und 3D) |
 | `label_mode` | `auto` | `auto`, `radial` (gedrehte Beschriftung) oder `horizontal` |
@@ -205,13 +258,13 @@ Die Entity-IDs der FRITZ!Box-Sensoren unterscheiden sich je nach Modell und Spra
 cd ha-netzwerk-karte
 git init
 git add .
-git commit -m "Netzwerk-Karte 0.4.3"
+git commit -m "Netzwerk-Karte 0.4.4"
 git branch -M main
 git remote add origin https://github.com/DEIN-NAME/ha-netzwerk-karte.git
 git push -u origin main
 ```
 
-Für HACS lohnt sich zusätzlich ein Release (Tag `v0.4.3`), damit Updates erkannt werden.
+Für HACS lohnt sich zusätzlich ein Release (Tag `v0.4.4`), damit Updates erkannt werden.
 
 ## Lizenz
 

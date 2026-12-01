@@ -1,5 +1,12 @@
 # Änderungen
 
+## 0.4.4
+- **Änderungserkennung:** neue Geräte, MAC-Wechsel und IP-Wechsel bei festen Leases pulsieren rot, bis das Detailfenster geöffnet wurde. Das Suchfeld zeigt den Namen, die Ansicht dreht zum Knoten, mit ◀ ▶ und *Alle bestätigen*. Erststart ohne Hinweise.
+- **Verschwundene Geräte** dezent grau und gestrichelt mit *zuletzt gesehen*, ein- und ausblendbar, mit *Vergessen*.
+- **Internet-Knoten** in 2D und 3D frei platzierbar.
+- Die Anzeige "0 Geräte" entfällt.
+- **Offene Ports** im Detailfenster und in der Suche, geliefert von `tools/portscan.py` (nmap im Hintergrund).
+
 ## 0.4.3
 - Nur Dokumentation und Repository: Bilder in der README, überarbeiteter Workflow für die HACS-Prüfung. Die Karte selbst ist unverändert gegenüber 0.4.2.
 

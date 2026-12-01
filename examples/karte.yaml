@@ -64,6 +64,18 @@ exclude:
 #   exclude:
 #     - "^esp"
 
+# Änderungen erkennen (Standardwerte):
+# watch:
+#   new: true
+#   mac: true
+#   ip: true            # nur bei festen Leases
+#   ghosts: true
+#   ghost_after: 24     # Stunden
+
+# Offene Ports (Sensor von tools/portscan.py):
+# ports:
+#   entity: sensor.netzwerk_ports
+
 stats:
   - entity: sensor.fritz_box_6490_download_durchsatz
     name: Download
